@@ -5,7 +5,7 @@
 // ※このファイルは公開されます。利用者名・職員名は書かないでください（初回にブラウザへ登録します）。
 (() => {
   'use strict';
-  const VERSION = '1.2';
+  const VERSION = '1.4';
   const STORE = 'ibowShorui.settings';
   if (window.__ibowShorui) { window.__ibowShorui.show(); return; }
 
@@ -166,6 +166,19 @@
     m = t.match(/(\d{4})年(\d{1,2})月/);
     return m ? `${m[1]}-${Number(m[2])}` : '';
   };
+  // 一覧の記載日。読めない文字が入っていたら止まる
+  const dayOf = (s) => {
+    const t = tight(s);
+    if (!t || t === '-') return '';
+    const d = t.match(/月(\d{1,2})日/);
+    if (!d || !monthOf(t)) throw new Stop('一覧の「記載日」を読み取れない行があり、止まりました。');
+    return `${monthOf(t)}-${Number(d[1])}`;
+  };
+  // 一覧が2ページ以上あるか（「1/2」のような表示）
+  const manyPages = () => all('button,span,div').some((e) => {
+    if (e.closest('table') || !listTable(KINDS.report) && !listTable(KINDS.plan)) return false;
+    const m = tight(e.textContent).match(/^(\d+)\/(\d+)$/); return !!m && Number(m[2]) > 1;
+  }) || all('.v-pagination').some((e) => e.querySelectorAll('.v-pagination__item').length > 1);
   async function findRows(kind, tab, month) {
     const k = KINDS[kind];
     const t = await until(() => byText('.v-tab', tab), `「${tab}」のタブ`);
@@ -176,7 +189,10 @@
     const col = headers(table).findIndex((h) => h.startsWith(k.month));
     const rows = [...table.querySelectorAll('tbody tr')].filter((r) => r.children.length > col && r.children.length > 1);
     if (rows.some((r) => !monthOf(r.children[col].textContent))) throw new Stop(`一覧の「${k.month}」を読み取れない行があり、止まりました。`);
-    return rows.filter((r) => monthOf(r.children[col].textContent) === key(month));
+    const dc = headers(table).findIndex((h) => h.startsWith('記載日'));
+    if (kind === 'plan' && dc < 0) throw new Stop('一覧に「記載日」の列が見つからず、止まりました。');
+    const hit = rows.filter((r) => monthOf(r.children[col].textContent) === key(month));
+    return hit.map((row) => ({ row, date: kind === 'plan' ? dayOf(row.children[dc].textContent) : '' }));
   }
 
   async function openPanels() {
@@ -256,11 +272,28 @@
     const k = KINDS[kind];
     ui.status(`${job.name}：一覧を確認しています`);
     await goList(kind);
-    if ((await findRows(kind, '提出済み', month)).length) return log(job.name, '提出済みのため、何もしていません');
-    const rows = await findRows(kind, '未提出', month);
-    if (rows.length > 1) return log(job.name, `要確認：同じ月の未提出の書類が${rows.length}つあります`);
+    const notes = [];
+    // 計画書は同じ計画月に「1日付（月の途中の依頼なら依頼日付）」と「末日付」があるので、記載日も合わせて見分ける
+    const mine = (x) => kind === 'report' || x.date === key(date);
+    const pair = (x) => kind === 'plan' && !mine(x) && x.date.startsWith(`${key(month)}-`); // 同じ月の、もう片方の計画書
+    const midMonth = (x) => job.topics && pair(x) && x.date !== key(job.other);
+    const done = await findRows(kind, '提出済み', month);
+    if (done.some(mine)) return log(job.name, '提出済みのため、何もしていません');
+    if (done.some(midMonth)) return log(job.name, '月の途中の日付の計画書が提出済みのため、何もしていません');
+    const odd = done.filter((x) => !pair(x));
+    if (odd.length) notes.push(`提出済みに、同じ計画月で記載日が違う計画書があります（${odd.map((x) => x.date.replace(/-/g, '/') || '記載日なし').join('、')}）。重複しないか確かめてください`);
+    if (manyPages()) notes.push('提出済みの一覧が2ページ以上あります。見たのは1ページ目だけです');
+    const draft = await findRows(kind, '未提出', month);
+    if (!draft.some(mine) && draft.some(midMonth)) return log(job.name, '月の途中の日付の計画書が作成済みのため、何もしていません');
+    const open = draft.filter((x) => !pair(x));
+    let rows = open.filter(mine);
+    if (!rows.length && open.length) {
+      rows = open;
+      notes.push('記載日が予定と違う、作成済みの計画書を開いています。直してよい書類か確かめてください');
+    }
+    if (rows.length > 1) return log(job.name, `要確認：当てはまる未提出の書類が${rows.length}つあります`);
     const isNew = rows.length === 0;
-    const opener = isNew ? byText('button', '新しく作成する') : byText('button', '編集', rows[0]) || byText('a', '編集', rows[0]);
+    const opener = isNew ? byText('button', '新しく作成する') : byText('button', '編集', rows[0].row) || byText('a', '編集', rows[0].row);
     if (!opener) throw new Stop(`「${isNew ? '新しく作成する' : '編集'}」ボタンが見つからず、止まりました。`);
     ui.status(`${job.name}：${isNew ? '新しく作っています' : '作成済みの書類を点検しています'}`);
     opener.click();
@@ -268,7 +301,7 @@
 
     const staff = await readStaff('担当者1');
     const plan = decide(staff, cfg);
-    const changes = [], notes = [];
+    const changes = [];
     const note = (label, from, to) => { if (from !== to) changes.push(`${label}：${from || '空欄'} → ${to || '空欄'}`); };
     const person = (full) => (full ? full.split('/')[0] : '');
 
@@ -387,7 +420,7 @@
       }
       if (failed) continue;
       await goList(kind);
-      const found = await findRows(kind, '未提出', month);
+      const found = (await findRows(kind, '未提出', month)).filter(mine);
       if (found.length !== 1) throw new Stop(`保存後の一覧に${jp(month)}の書類が${found.length}つあります。一覧を確認してください。`);
       return log(job.name, isNew ? '新しく作って保存しました' : '直して保存しました');
     }
@@ -482,8 +515,8 @@
       const end = [y, m, new Date(y, m, 0).getDate()];
       const jobs = [
         { name: `月次報告書 ${m}月`, kind: 'report', month: [y, m], date: end },
-        { name: `看護計画書 ${m}月`, kind: 'plan', month: [y, m], date: end },
-        { name: `看護計画書 ${next[1]}月`, kind: 'plan', month: next, date: [...next, 1], topics: true },
+        { name: `看護計画書 ${m}月（${m}/${end[2]}付）`, kind: 'plan', month: [y, m], date: end, other: [y, m, 1] },
+        { name: `看護計画書 ${next[1]}月（${next[1]}/1付）`, kind: 'plan', month: next, date: [...next, 1], other: [...next, new Date(next[0], next[1], 0).getDate()], topics: true },
       ];
       for (const j of jobs) await doOne({ ...j, trial: s.trial }, cfg, log);
       ui.done('終わりました', results);
