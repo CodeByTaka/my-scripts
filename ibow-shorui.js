@@ -5,7 +5,7 @@
 // ※このファイルは公開されます。利用者名・職員名は書かないでください（初回にブラウザへ登録します）。
 (() => {
   'use strict';
-  const VERSION = '1.0';
+  const VERSION = '1.2';
   const STORE = 'ibowShorui.settings';
   if (window.__ibowShorui) { window.__ibowShorui.show(); return; }
 
@@ -282,9 +282,9 @@
     if (ymd(inputValue(df)) !== key(date)) { note('記載日', inputValue(df), jp(date)); await pick(df, '記載日', date); }
     await settle(formSign, 1200);
 
-    // 3) 担当者（月次報告書だけ）
+    // 3) 担当者（画面上部の全員）
     const slots = ['担当者1', '担当者2', '担当者3', '担当者4'];
-    if (kind === 'report') {
+    {
       const before = slots.map(selected);
       const want = plan.team.map((s) => s.full);
       let after = before.slice();
@@ -302,14 +302,6 @@
         if (extra.length) notes.push(`上部の担当者にいない人が入っています：${extra.map(person).join('、')}`);
       }
       for (let i = 0; i < 4; i++) { note(slots[i], person(before[i]), person(after[i])); await choose(slots[i], after[i]); }
-    }
-
-    // 看護計画書の担当者は変えず、違いだけ知らせる
-    if (kind === 'plan') {
-      const now = slots.map(selected).filter(Boolean);
-      const lack = headerStaff(staff).filter((x) => !now.some((f) => f.split(' ')[0] === x));
-      const extra = now.filter((f) => !plan.team.some((s) => s.full === f));
-      if (lack.length || extra.length) notes.push(`担当者の欄が画面上部と違います（自動では変えていません）${lack.length ? `／いない人：${lack.join('、')}` : ''}${extra.length ? `／余分な人：${extra.map(person).join('、')}` : ''}`);
     }
 
     // 4) 課題の年月日（翌月の計画書だけ・何個でも）
@@ -365,7 +357,7 @@
         else if (now[0] !== authors[0] || now[1] !== authors[1]) bad.push('作成者が予定と違います');
         if (now[0] && now[0] === now[1]) bad.push('作成者が重複しています');
       });
-      if (kind === 'report') safe(() => { const now = slots.map(selected); const lack = team.filter((x) => !now.includes(x)); if (lack.length) bad.push(`担当者に${lack.map(person).join('、')}がいません`); });
+      safe(() => { const now = slots.map(selected); const lack = team.filter((x) => !now.includes(x)); if (lack.length) bad.push(`担当者に${lack.map(person).join('、')}がいません`); });
       if (job.topics && fields('対象年月日').some((f) => ymd(inputValue(f)) !== key(date))) bad.push(`課題の年月日に${jp(date)}以外があります`);
       all('.error--text .v-messages__message').forEach((e) => { const t = clean(e.textContent); if (t) bad.push(`iBowの表示：${t}`); });
       return [...new Set(bad)];
@@ -375,12 +367,12 @@
       const bad = check();
       const act = await ui.ask({
         title: `${job.name}：${isNew ? '新規' : '作成済みを修正'}`,
-        changes, notes: manual ? [manual, ...notes] : notes, bad,
+        changes, notes: manual ? [manual, ...notes] : notes, bad, trial: job.trial,
       });
       alive(); samePatient();
       if (!isEdit()) throw new Stop('作成画面が閉じられていたため、止まりました。');
-      if (act === 'skip') { await discard(kind); return log(job.name, '保存せずに閉じました'); }
-      if (act === 'recheck' || check().length) continue;
+      if (act === 'skip') { await discard(kind); return log(job.name, job.trial ? 'お試しで入力し、保存せずに閉じました' : '保存せずに閉じました'); }
+      if (job.trial || act === 'recheck' || check().length) continue; // お試しでは保存に進まない
       const save = byText('button', '保存する');
       if (!save || save.disabled) throw new Stop('「保存する」を押せないため、止まりました。');
       ui.status(`${job.name}：保存しています。iBowに確認が出たら、内容を見て答えてください`);
@@ -432,7 +424,8 @@
           o.notes.length && list(o.notes, 'note'),
           o.bad.length && el('p', '画面で直してから「もう一度確認」を押してください', 'bad'), o.bad.length && list(o.bad, 'bad'),
           el('p', '本文は自動では変えていません。画面を見て確かめてください。', 'small'),
-          !o.bad.length && btn('保存して次へ', go('save'), 'main'),
+          o.trial && el('p', 'お試しなので保存できません。確かめたら「保存せず次へ」を押してください。', 'note'),
+          !o.bad.length && !o.trial && btn('保存して次へ', go('save'), 'main'),
           o.bad.length && btn('もう一度確認', go('recheck'), 'main'),
           btn('保存せず次へ', go('skip')), btn('中止', () => { aborted = true; }));
       }),
@@ -452,13 +445,13 @@
       start: (cfg) => new Promise((res) => {
         const now = new Date();
         const sel = el('select');
-        for (const d of [-1, 0]) {
+        for (const d of [-1, 0, 1]) {
           const x = new Date(now.getFullYear(), now.getMonth() + d, 1);
-          const o = el('option', `${x.getFullYear()}年${x.getMonth() + 1}月`); o.value = `${x.getFullYear()}-${x.getMonth() + 1}`; o.selected = d === 0; sel.append(o);
+          const o = el('option', `${x.getFullYear()}年${x.getMonth() + 1}月${d === 1 ? '（お試し・保存しない）' : ''}`); o.value = `${x.getFullYear()}-${x.getMonth() + 1}`; o.selected = d === 0; sel.append(o);
         }
         const l = el('label', '操作月'); l.append(sel);
         paint('書類の土台づくり', el('p', '月次報告書と、操作月・翌月の看護計画書を用意します。保存の前に毎回止まります。'), l,
-          btn('始める', () => res({ month: sel.value.split('-').map(Number) }), 'main'), btn('設定', () => res({ settings: true })), btn('閉じる', close),
+          btn('始める', () => res({ month: sel.value.split('-').map(Number), trial: sel.selectedIndex === 2 }), 'main'), btn('設定', () => res({ settings: true })), btn('閉じる', close),
           el('p', `あなた：${cfg.me}　管理者：${cfg.manager}　v${VERSION}`, 'small'));
       }),
       done: (title, results, msg) => paint(title, msg && el('p', msg, 'bad'), results.length && list(results), btn('閉じる', close, 'main')),
@@ -492,7 +485,7 @@
         { name: `看護計画書 ${m}月`, kind: 'plan', month: [y, m], date: end },
         { name: `看護計画書 ${next[1]}月`, kind: 'plan', month: next, date: [...next, 1], topics: true },
       ];
-      for (const j of jobs) await doOne(j, cfg, log);
+      for (const j of jobs) await doOne({ ...j, trial: s.trial }, cfg, log);
       ui.done('終わりました', results);
     } catch (e) {
       if (!(e instanceof Stop)) console.error('[ibow-shorui]', e);
