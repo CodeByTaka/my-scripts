@@ -4,7 +4,7 @@
 // ※このファイルは公開されます。利用者名・職員名は書かないでください。
 (() => {
   'use strict';
-  const VERSION = '1.1';
+  const VERSION = '1.4';
   const IDS = 'ibowKiroku.ids'; // 利用者ID → iBow内部の番号（数字だけ。このブラウザに保存）
   if (window.__ibowKiroku) { window.__ibowKiroku.show(); return; }
 
@@ -73,11 +73,12 @@
     e.blur();
   }
   async function openMenu(target) {
-    if (menus().length) { document.body.click(); await until(() => !menus().length, '前の選択肢が閉じること', 5000); }
+    // 利用者検索の候補などが開いたままのことがあるので、今から新しく開いたものだけを見る
+    const before = new Set(menus());
     target.scrollIntoView({ block: 'center' });
     await sleep(120);
     target.click();
-    const m = await until(() => menus()[0], '選択肢が開くこと', 8000);
+    const m = await until(() => menus().find((x) => !before.has(x)), '選択肢が開くこと', 8000);
     await sleep(300);
     return m;
   }
@@ -88,8 +89,9 @@
     const hit = list.find((i) => match(i.t));
     const cur = list.find((i) => i.t === (shown(e) || '未選択') || i.t === '-');
     const target = hit || cur;
-    if (target) target.x.click(); else document.body.click();
-    await until(() => !menus().length, '選択肢が閉じること', 5000);
+    if (!target) throw new Stop('選択肢を選べず、止まりました。');
+    target.x.click();
+    await until(() => !menus().includes(m), '選択肢が閉じること', 8000);
     if (hit) await until(() => shown(e) === hit.t, `「${hit.t}」が選ばれること`, 8000);
     return hit ? hit.t : '';
   }
@@ -109,7 +111,7 @@
     if (!b || b.disabled) throw new Stop(`訪問日の${d[2]}日を選べず、止まりました。`);
     b.click();
     await until(() => dateOk(e, d), '訪問日が入ること', 8000);
-    if (menus().length) document.body.click();
+    await until(() => !menus().includes(m), 'カレンダーが閉じること', 8000);
   }
   const dateOk = (e, d) => { const m = e.value.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/); return !!m && m.slice(1).map(Number).join() === d.join(); };
 
@@ -141,13 +143,6 @@
     d.minutes = en - st;
     return d;
   }
-  // 訪問日の候補。今日より先の日なら前月とみなす
-  function guessMonth(day) {
-    const n = new Date();
-    const b = new Date(n.getFullYear(), n.getMonth() - (+day > n.getDate() ? 1 : 0), 1);
-    return [b.getFullYear(), b.getMonth() + 1];
-  }
-
   // ---------- 利用者を開く ----------
   const crumbName = () => all('.v-breadcrumbs li').map((e) => clean(e.textContent)).filter((t) => t && !/^[>\/]$/.test(t))[1] || '';
   const readIds = () => { try { return JSON.parse(localStorage.getItem(IDS)) || {}; } catch (e) { return {}; } };
@@ -172,16 +167,12 @@
     if (!target || names.filter((n) => n === names[i]).length > 1) throw new Stop('候補を1人に決められません。利用者さんを開いてから、もう一度始めてください。');
     target.click();
     await until(() => patientId() && !isEdit() && tight(crumbName()) === tight(names[i]), '利用者さんの画面', 40000);
+    input.blur();
   }
   async function confirmPatient(id) {
     const ids = readIds(), pid = patientId(), name = await until(crumbName, '利用者さんの氏名');
     if (ids[id] && ids[id] !== pid) throw new Stop(`開いた「${name}」さんは、前に確かめたID ${id} の人と違います。何も入力していません。`);
     if (ids[id]) return name;
-    const other = Object.keys(ids).find((k) => ids[k] === pid);
-    if (other) throw new Stop(`「${name}」さんは、ID ${other} として確かめた人です。JSONのID（${id}）を確認してください。`);
-    const ok = await ui.pick(`ID ${id} は「${name}」さんで合っていますか？（この人では初回だけ聞きます）`, ['合っている', '違う']);
-    alive();
-    if (ok !== 0) throw new Stop('違う利用者さんのため、止まりました。何も入力していません。');
     ids[id] = pid; localStorage.setItem(IDS, JSON.stringify(ids));
     return name;
   }
@@ -202,11 +193,12 @@
   const serviceOk = (d) => T.every((k) => service(k) && service(k).value !== '' && +service(k).value === +d[k]);
   const VITAL = { pulse: '脈拍', spo2: 'SpO2', weight: '体重', 'bp-high-right': '血圧 右 収縮', 'bp-low-right': '血圧 右 拡張', 'bp-high-left': '血圧 左 収縮', 'bp-low-left': '血圧 左 拡張' };
 
-  async function run(d, ym) {
+  async function run(d, ym) { // ym：[年, 月]
     const done = [], warn = [];
     const date = [...ym, +d.day];
     const dt = new Date(date[0], date[1] - 1, date[2]);
     if (dt.getMonth() + 1 !== date[1]) throw new Stop(`${date[1]}月に${date[2]}日はありません。`);
+    if (dt > new Date()) warn.push('訪問日が今日より先になっています');
     const time = `${d['start-hh']}:${d['start-mm'].padStart(2, '0')}〜${d['end-hh']}:${d['end-mm'].padStart(2, '0')}`;
 
     await openPatient(d.id);
@@ -366,7 +358,7 @@
     if (v.length) done.unshift(`バイタル：${v.join('、')}`);
     done.unshift(`訪問：${date[0]}年${date[1]}月${date[2]}日 ${time}（${d.minutes}分）`);
     (header('基本情報') || document.body).scrollIntoView({ block: 'center' });
-    ui.result(name, done, warn, check);
+    ui.result(`ID ${d.id}　${name}`, done, warn, check);
   }
 
   // ---------- 操作パネル ----------
@@ -400,15 +392,9 @@
       start: () => new Promise((res) => {
         const l = el('label', 'JSONを貼り付けてください'); const t = el('textarea'); t.rows = 6; l.append(t);
         const err = el('p', '', 'bad');
-        paint('看護記録の自動入力', l, err, btn('次へ', () => { try { const d = parse(t.value); res(d); } catch (e) { err.textContent = e.message; } }, 'main'), btn('閉じる', close), el('p', `保存は自動では押しません。　v${VERSION}`, 'small'));
+        const go = () => { try { res(parse(t.value)); } catch (e) { err.textContent = e.message; } };
+        paint('看護記録の自動入力', l, err, btn('OK', go, 'main'), btn('閉じる', close), el('p', `保存は自動では押しません。　v${VERSION}`, 'small'));
         setTimeout(() => t.focus(), 50);
-      }),
-      when: (d) => new Promise((res) => {
-        const g = guessMonth(d.day), sel = el('select');
-        for (const k of [-1, 0, 1]) { const x = new Date(g[0], g[1] - 1 + k, 1); const o = el('option', `${x.getFullYear()}年${x.getMonth() + 1}月${+d.day}日`); o.value = `${x.getFullYear()}-${x.getMonth() + 1}`; o.selected = k === 0; sel.append(o); }
-        const l = el('label', '訪問日'); l.append(sel);
-        paint('この内容で始めます', el('p', `ID ${d.id}　${d['start-hh']}:${d['start-mm'].padStart(2, '0')}〜${d['end-hh']}:${d['end-mm'].padStart(2, '0')}（${d.minutes}分）`), l,
-          btn('始める', () => res(sel.value.split('-').map(Number)), 'main'), btn('戻る', () => res(null)), btn('閉じる', close));
       }),
       result: function result(name, done, warn, check) {
         const bad = check();
@@ -425,9 +411,8 @@
   (async () => {
     try {
       if (isEdit()) throw new Stop('記録や書類の作成画面が開いています。閉じてから始めてください。');
-      let d, ym = null;
-      while (!ym) { d = await ui.start(); ym = await ui.when(d); }
-      await run(d, ym);
+      const d = await ui.start(), now = new Date();
+      await run(d, [now.getFullYear(), now.getMonth() + 1]); // 訪問月は今月
     } catch (e) {
       if (!(e instanceof Stop)) console.error('[ibow-kiroku]', e.message);
       ui.fail(e instanceof Stop ? e.message : `想定外のエラーです：${e.message}`);
