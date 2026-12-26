@@ -5,7 +5,7 @@
 // ※このファイルは公開されます。利用者名・職員名は書かないでください（初回にブラウザへ登録します）。
 (() => {
   'use strict';
-  const VERSION = '1.4';
+  const VERSION = '1.5';
   const STORE = 'ibowShorui.settings';
   if (window.__ibowShorui) { window.__ibowShorui.show(); return; }
 
@@ -75,11 +75,12 @@
   const menus = () => all('.v-menu__content.menuable__content__active');
 
   async function openMenu(target) {
-    if (menus().length) { document.body.click(); await until(() => !menus().length, '前の選択肢が閉じること', 5000); }
+    // 利用者検索の候補などが開いたままのことがあるので、新しく開いたものだけを相手にする
+    const before = new Set(menus());
     target.scrollIntoView({ block: 'center' });
     await sleep(150);
     target.click();
-    const m = await until(() => menus()[0], '選択肢が開くこと', 8000);
+    const m = await until(() => menus().find((x) => !before.has(x)), '選択肢が開くこと', 8000);
     await sleep(350);
     return m;
   }
@@ -90,7 +91,7 @@
     const list = items(m).map((x) => x.text).filter((t) => t && t !== '未選択');
     const cur = items(m).find((x) => x.text === (selected(name) || '未選択'));
     if (cur) cur.e.click();
-    await until(() => !menus().length, '選択肢が閉じること', 5000);
+    await until(() => !menus().includes(m), '選択肢が閉じること', 8000);
     return list.map((full) => {
       const p = full.split('/');
       return { full, sei: p[0].trim().split(' ')[0], job: p[p.length - 1].trim() };
@@ -103,7 +104,7 @@
     if (hit.length !== 1) throw new Stop(`「${name}」で選ぶ職員を1人に決められず、止まりました。`);
     hit[0].e.click();
     await until(() => selected(name) === full, `「${name}」が選ばれること`, 8000);
-    await until(() => !menus().length, '選択肢が閉じること', 5000);
+    await until(() => !menus().includes(m), '選択肢が閉じること', 8000);
     await settle(formSign, 500);
   }
 
@@ -133,7 +134,7 @@
     if (!b || b.disabled) throw new Stop(`「${name}」で${want}を選べず、止まりました。`);
     b.click();
     await until(() => ymd(inputValue(el)) === key(d), `「${name}」に${jp(d)}が入ること`, 8000);
-    if (menus().length) document.body.click();
+    await until(() => !menus().includes(m), 'カレンダーが閉じること', 8000);
     await settle(formSign, 700);
   }
 
